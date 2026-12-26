@@ -85,6 +85,16 @@
                     </table>
                 </td>
             </tr>
+            <tr class="scoreboard_timeline_row">
+                <td>
+                    <div id="timeline">
+                        <div id="timeline_track">
+                            <div id="timeline_axis"></div>
+                            <div id="timeline_now"></div>
+                        </div>
+                    </div>
+                </td>
+            </tr>
             <tr class="scoreboard_fighter_row">
                 <td>
                     <table style="background-color: #1515ec">
@@ -354,6 +364,21 @@
         <i class="fas fa-eye"></i>
     </a>
 
+    <!-- Edit a timeline record, opens on hover -->
+    <div id="timeline_editor" class="optional d-none">
+        <div id="timeline_editor_title"></div>
+        <div class="input-group input-group-sm">
+            <input id="timeline_editor_minutes" type="number" min="0" step="1" class="form-control"
+                aria-label="Minutes" oninput="timeline_editor_time_change()">
+            <span class="input-group-text colon">:</span>
+            <input id="timeline_editor_seconds" type="number" min="0" max="59" step="1" class="form-control"
+                aria-label="Seconds" oninput="timeline_editor_time_change()">
+            <button class="btn btn-danger" type="button" onclick="timeline_editor_delete()" aria-label="Delete record">
+                <i class="fa fa-fw fa-trash"></i>
+            </button>
+        </div>
+    </div>
+
     <br>
 
     <div class="container">
@@ -399,7 +424,7 @@
                 </tr>
                 <tr>
                     <td>Toketa</td>
-                    <td>W, optionally reset time with S</td>
+                    <td>W (keeps the time on screen) or S (resets the time)</td>
                 </tr>
                 <tr>
                     <td>Ippon</td>
@@ -418,6 +443,14 @@
                     <td>4 (white) or 8 (blue),   Note: shift/ctrl to deduct</td>
                 </tr>
                 <tr>
+                    <td>Mark Attack on the timeline</td>
+                    <td>Arrow Up (white) or Arrow Down (blue)</td>
+                </tr>
+                <tr>
+                    <td>Edit time / delete a timeline record (deleting also removes the score)</td>
+                    <td>Mouse over the record, right click to delete</td>
+                </tr>
+                <tr>
                     <td>Next Fight (Reset Scoreboard)</td>
                     <td>Enter or Mouse right click over the main clock</td>
                 </tr>
@@ -432,6 +465,52 @@
                 <tr>
                     <td>Continue (Fight & Osaekomi). Useful if accidentally stopped the fight.</td>
                     <td>C</td>
+                </tr>
+            </tbody>
+        </table>
+
+        The line between white and blue is the fight timeline (white above, blue below, not shown in view-mode).
+        Here is what its records mean:
+
+        <table class="table">
+            <thead class="thead-light">
+                <tr>
+                    <th>Record</th>
+                    <th>Meaning</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>A</td>
+                    <td>Attack, marked with Arrow Up (white) or Arrow Down (blue)</td>
+                </tr>
+                <tr>
+                    <td>O</td>
+                    <td>Osaekomi, shown once Tori is assigned</td>
+                </tr>
+                <tr>
+                    <td>T</td>
+                    <td>Toketa, or reset of an ongoing Osaekomi</td>
+                </tr>
+                <tr>
+                    <td>Y</td>
+                    <td>Yuko</td>
+                </tr>
+                <tr>
+                    <td>W</td>
+                    <td>Wazari</td>
+                </tr>
+                <tr>
+                    <td>I</td>
+                    <td>Ippon</td>
+                </tr>
+                <tr>
+                    <td>S</td>
+                    <td>Shido</td>
+                </tr>
+                <tr>
+                    <td>GS</td>
+                    <td>Beginning of Golden Score, later records show the time counting up</td>
                 </tr>
             </tbody>
         </table>

@@ -79,8 +79,16 @@ function get_initial_fight_state() {
         osaekomi_ms: 0,
         osaekomi_running: false,
         osaekomi_holder: -1,
+        osaekomi_paused: false,
         // golden score
-        is_golden_score: false
+        is_golden_score: false,
+        // timeline
+        fight_duration_ms: fight_rules.total_fight_time,
+        events: [],
+        next_event_id: 0,
+        // records of the current osaekomi, they move with tori
+        osaekomi_event_id: null,
+        toketa_event_id: null
     }
 }
 let fight_state = get_initial_fight_state()
@@ -161,14 +169,19 @@ function master_timer_tick() {
 
 /**
  * Adds point and stops if winner
+ * - time: when the point is shown on the timeline, defaults to the current clock
  */
-function add_point(fighter, point_name) {
+function add_point(fighter, point_name, time = get_timeline_time()) {
     const n_ippons_before = get_n_ippons(fighter)
     const n_wazaris_before = fight_state.points[fighter]['wazari']
     const n_yukos_before = fight_state.points[fighter]['yuko']
     const n_shidos_before = fight_state.points[fighter]['shido']
 
     fight_state.points[fighter][point_name] += 1
+    // ippon cannot be scored twice, so it is recorded once
+    if (point_name !== 'ippon' || get_timeline_records(fighter, 'ippon').length === 0) {
+        add_timeline_event(fighter, point_name, time)
+    }
 
     // ippon stop?
     const n_ippons = get_n_ippons(fighter)
@@ -203,7 +216,7 @@ function add_point(fighter, point_name) {
 
     if (ippon_stop || wazari_stop) {
         fight_state.points[fighter]['wazari'] = n_wazaris === 1 ? 1 : 0
-        fight_state.points[fighter]['ippon'] = (n_wazaris !== 1) || (n_ippons === 1) ? 1 : 0
+        fight_state.points[fighter]['ippon'] = (n_wazaris !== 1) || (n_ippons >= 1) ? 1 : 0
         ring_bell()
         matte()
     } else if (shido_stop) {
@@ -246,10 +259,50 @@ function get_n_ippons(fighter) {
     return n_ippons
 }
 
-function remove_point(fighter, point_name) {
-    let current = fight_state.points[fighter][point_name]
-    current = Math.max(current - 1, 0)
-    fight_state.points[fighter][point_name] = current
+/**
+ * Removes a point together with its timeline record, returns that record (if there was one)
+ * - record: which record to remove, defaults to the last one of this kind
+ */
+function remove_point(fighter, point_name, record) {
+    const points = fight_state.points[fighter]
+    const was_hansoku = is_hansoku(fighter)
+
+    let removed = record ?? get_timeline_records(fighter, point_name).pop()
+    // an ippon made of wazaris has no record of its own, remove the wazari which completed it
+    if (removed === undefined && point_name === 'ippon' && is_wazari_ippon(fighter)) {
+        removed = get_timeline_records(fighter, 'wazari').pop()
+    }
+    fight_state.events = fight_state.events.filter((e) => e !== removed)
+
+    if (removed !== undefined && (removed.type === 'wazari' || removed.type === 'ippon')) {
+        // wazari and ippon depend on each other, so derive both from the remaining records
+        const n_wazaris = get_timeline_records(fighter, 'wazari').length
+        const wazaris_per_ippon = fight_rules.count_wazaris_towards_ippon
+        points['wazari'] = wazaris_per_ippon != null ? n_wazaris % wazaris_per_ippon : n_wazaris
+        points['ippon'] = has_ippon(fighter) ? 1 : 0
+    } else {
+        points[point_name] = Math.max(points[point_name] - 1, 0)
+    }
+
+    // taking back the deciding shido also takes back the ippon of the opponent
+    if (was_hansoku && !is_hansoku(fighter)) {
+        fight_state.points[1 - fighter]['ippon'] = has_ippon(1 - fighter) ? 1 : 0
+    }
+    return removed
+}
+
+function is_hansoku(fighter) {
+    return fight_rules.stop_clock_on_shido != null &&
+        fight_state.points[fighter]['shido'] >= fight_rules.stop_clock_on_shido
+}
+
+function is_wazari_ippon(fighter) {
+    return fight_rules.count_wazaris_towards_ippon != null &&
+        get_timeline_records(fighter, 'wazari').length >= fight_rules.count_wazaris_towards_ippon
+}
+
+function has_ippon(fighter) {
+    return get_timeline_records(fighter, 'ippon').length > 0 || is_wazari_ippon(fighter) || is_hansoku(1 - fighter)
 }
 
 function hajime() {
@@ -259,13 +312,23 @@ function hajime() {
 function matte() {
     fight_state.central_clock_running = false
     fight_state.osaekomi_running = false
+    fight_state.osaekomi_paused = false
 }
 function reset_all() {
     fight_state = get_initial_fight_state()
 }
 function osaekomi() {
+    // a new osaekomi, as opposed to a continued one
+    if (fight_state.osaekomi_event_id === null) {
+        fight_state.osaekomi_event_id = add_timeline_event(fight_state.osaekomi_holder, 'osaekomi').id
+    }
+    // the osaekomi goes on, so there was no toketa
+    fight_state.events = fight_state.events.filter((e) => e.id !== fight_state.toketa_event_id)
+    fight_state.toketa_event_id = null
+
     fight_state.central_clock_running = true
     fight_state.osaekomi_running = true
+    fight_state.osaekomi_paused = false
 }
 
 /**
@@ -280,64 +343,83 @@ function osaekomi_assign(fighter, start_on_zero= true) {
         osaekomi()
     }
 
+    // moved points keep their original time on the timeline
+    let removed
+
     if (fight_state.osaekomi_holder !== -1) {
         // remove previously assigned points
         if (
             fight_rules.osaekomi_ippon_time != null &&
             fight_state.osaekomi_ms >= fight_rules.osaekomi_ippon_time
         ) {
-            remove_point(fight_state.osaekomi_holder, 'ippon')
+            removed = remove_point(fight_state.osaekomi_holder, 'ippon')
         } else if (
             fight_rules.osaekomi_wazari_time != null &&
             fight_state.osaekomi_ms >= fight_rules.osaekomi_wazari_time
         ) {
-            remove_point(fight_state.osaekomi_holder, 'wazari')
+            removed = remove_point(fight_state.osaekomi_holder, 'wazari')
         } else if (
             fight_rules.osaekomi_yuko_time != null &&
             fight_state.osaekomi_ms >= fight_rules.osaekomi_yuko_time
         ) {
-            remove_point(fight_state.osaekomi_holder, 'yuko')
+            removed = remove_point(fight_state.osaekomi_holder, 'yuko')
         }
     }
 
     fight_state.osaekomi_holder = fighter
+
+    // the osaekomi and toketa records belong to tori
+    for (const id of [fight_state.osaekomi_event_id, fight_state.toketa_event_id]) {
+        const record = get_timeline_event(id)
+        if (record !== undefined) {
+            record.fighter = fighter
+        }
+    }
 
     if (fighter !== -1) {
         if (
             fight_rules.osaekomi_ippon_time != null &&
             fight_state.osaekomi_ms >= fight_rules.osaekomi_ippon_time
         ) {
-            add_point(fight_state.osaekomi_holder, 'ippon')
+            add_point(fight_state.osaekomi_holder, 'ippon', removed)
         } else if (
             fight_rules.osaekomi_wazari_time != null &&
             fight_state.osaekomi_ms >= fight_rules.osaekomi_wazari_time
         ) {
-            remove_point(fight_state.osaekomi_holder, 'yuko')
-            add_point(fight_state.osaekomi_holder, 'wazari')
+            add_point(fight_state.osaekomi_holder, 'wazari', removed)
         } else if (
             fight_rules.osaekomi_yuko_time != null &&
             fight_state.osaekomi_ms >= fight_rules.osaekomi_yuko_time
         ) {
-            add_point(fight_state.osaekomi_holder, 'yuko')
+            add_point(fight_state.osaekomi_holder, 'yuko', removed)
         }
     }
 
-    const controllers_visibility = document.getElementById("central_clock_pause_continue")
-    if (controllers_visibility.style.visibility === 'hidden') {
+    if (are_controllers_hidden()) {
         hide_osaekomi_assign_controllers()
     }
 }
 function osaekomi_pause() {
     fight_state.osaekomi_running = false
+    fight_state.osaekomi_paused = true
 }
 function osaekomi_continue() {
     hajime()
     osaekomi()
 }
 function osaekomi_reset() {
+    // resetting an ongoing (or paused) osaekomi is a toketa too
+    if ((fight_state.osaekomi_running || fight_state.osaekomi_paused) && fight_state.toketa_event_id === null) {
+        add_timeline_event(fight_state.osaekomi_holder, 'toketa')
+    }
     fight_state.osaekomi_running = false
+    fight_state.osaekomi_paused = false
     fight_state.osaekomi_holder = -1
     fight_state.osaekomi_ms = 0
+    // an osaekomi which was never assigned to tori leaves no record
+    fight_state.events = fight_state.events.filter((e) => e.fighter !== -1)
+    fight_state.osaekomi_event_id = null
+    fight_state.toketa_event_id = null
 }
 
 /////////////
@@ -445,6 +527,9 @@ function update_display(){
                 audio.play()
             }
         }
+    } else if (fight_state.osaekomi_holder === -1 && are_controllers_hidden()) {
+        // no reminder is due anymore, e.g., after a reset
+        hide_osaekomi_assign_controllers()
     }
 
     // osaekomi buttons
@@ -518,6 +603,10 @@ function update_display(){
             }
         }
     }
+
+    if (!is_view) {
+        update_timeline()
+    }
 }
 
 function format_time_seconds(milliseconds) {
@@ -557,6 +646,7 @@ function central_clock_pause_continue() {
 function osaekomi_start_stop() {
     if (fight_state.osaekomi_running) {
         osaekomi_pause()
+        fight_state.toketa_event_id = add_timeline_event(fight_state.osaekomi_holder, 'toketa').id
     } else {
         osaekomi_reset()
         hajime()
@@ -636,6 +726,9 @@ central_clock_set_change()
 function central_clock_set() {
     fight_state.is_golden_score = false
     fight_state.central_clock_ms = central_clock_set_change()
+    if (!fight_state.fight_started) {
+        fight_state.fight_duration_ms = fight_state.central_clock_ms
+    }
 }
 
 function get_number_from_input(input) {
@@ -727,6 +820,15 @@ function register_keys() {
 
         if (event.code === "Space") { // space
             central_clock_time_click()
+            ignore = true
+        }
+
+        // arrows keep their normal behavior on dropdowns
+        if ((event.code === "ArrowUp" || event.code === "ArrowDown") && source.tagName.toLowerCase() !== 'select') {
+            // a held key marks a single attack
+            if (!event.repeat) {
+                add_attack(event.code === "ArrowUp" ? 0 : 1)
+            }
             ignore = true
         }
 
@@ -838,12 +940,16 @@ function show_hide_controllers() {
         }
     }
 
-    const osaekomi_assign_controllers = document.getElementById("osaekomi_assign_controllers")
-    if (osaekomi_assign_controllers.style.visibility !== 'hidden') {
-        osaekomi_assign_controllers.style.visibility = 'hidden'
+    // the tori selector follows the other controllers, flipping it on its own could reverse them
+    if (are_controllers_hidden()) {
+        hide_osaekomi_assign_controllers()
     } else {
-        osaekomi_assign_controllers.style.visibility = 'visible'
+        show_osaekomi_assign_controllers()
     }
+}
+
+function are_controllers_hidden() {
+    return document.getElementById("central_clock_pause_continue").style.visibility === 'hidden'
 }
 
 function show_osaekomi_assign_controllers() {
@@ -858,6 +964,336 @@ function hide_osaekomi_assign_controllers() {
     if (osaekomi_assign_controllers.style.visibility !== 'hidden') {
         osaekomi_assign_controllers.style.visibility = 'hidden'
     }
+}
+
+//////////////
+// TIMELINE //
+//////////////
+
+const timeline_types = {
+    'attack': {letter: 'A', name: 'Attack'},
+    'osaekomi': {letter: 'O', name: 'Osaekomi'},
+    'toketa': {letter: 'T', name: 'Toketa'},
+    'shido': {letter: 'S', name: 'Shido'},
+    'yuko': {letter: 'Y', name: 'Yuko'},
+    'wazari': {letter: 'W', name: 'Wazari'},
+    'ippon': {letter: 'I', name: 'Ippon'}
+}
+// sizes in pixels, keep in sync with style.css
+const timeline_marker_width = 46
+const timeline_marker_height = 18
+const timeline_axis_height = 16
+// the golden score part of the timeline grows in steps of one minute
+const timeline_min_gs_span_ms = 2 * 60 * 1000
+
+/**
+ * The current time as shown on the main clock
+ */
+function get_timeline_time() {
+    return {ms: fight_state.central_clock_ms, gs: fight_state.is_golden_score}
+}
+
+function add_timeline_event(fighter, type, time = get_timeline_time()) {
+    const timeline_event = {id: fight_state.next_event_id, fighter: fighter, type: type, ms: time.ms, gs: time.gs}
+    fight_state.next_event_id += 1
+    fight_state.events.push(timeline_event)
+    return timeline_event
+}
+
+function add_attack(fighter) {
+    add_timeline_event(fighter, 'attack')
+}
+
+function get_timeline_event(id) {
+    return fight_state.events.find((e) => e.id === id)
+}
+
+function get_timeline_records(fighter, type) {
+    return fight_state.events.filter((e) => e.fighter === fighter && e.type === type)
+}
+
+/**
+ * Deletes a record, a deleted score is also removed from the scoreboard
+ */
+function delete_timeline_event(id) {
+    const record = get_timeline_event(id)
+    if (record === undefined) {
+        return
+    }
+    if (record.type in fight_state.points[record.fighter]) {
+        remove_point(record.fighter, record.type, record)
+    } else {
+        fight_state.events = fight_state.events.filter((e) => e !== record)
+    }
+    update_timeline()
+}
+
+/**
+ * The timeline covers the regular time, followed by golden score (if there is one)
+ */
+function get_timeline_scale() {
+    let regular_ms = fight_state.fight_duration_ms
+    let gs_ms = fight_state.is_golden_score ? fight_state.central_clock_ms : 0
+    let has_gs = fight_state.is_golden_score
+
+    for (const e of fight_state.events) {
+        if (e.gs) {
+            has_gs = true
+            gs_ms = Math.max(gs_ms, e.ms)
+        } else {
+            regular_ms = Math.max(regular_ms, e.ms)
+        }
+    }
+
+    let gs_span_ms = 0
+    if (has_gs) {
+        gs_span_ms = Math.max(timeline_min_gs_span_ms, Math.ceil((gs_ms + 30 * 1000) / (60 * 1000)) * 60 * 1000)
+    }
+    // avoid division by zero on a fight time of 0:00
+    const total_ms = Math.max(regular_ms + gs_span_ms, 1000)
+
+    return {regular_ms: regular_ms, gs_span_ms: gs_span_ms, total_ms: total_ms, has_gs: has_gs}
+}
+
+/**
+ * Time passed since the beginning of the fight
+ */
+function get_elapsed_ms(time, scale) {
+    return time.gs ? scale.regular_ms + time.ms : scale.regular_ms - time.ms
+}
+
+let timeline_axis_key = null
+
+function update_timeline_axis(scale) {
+    const key = `${scale.regular_ms},${scale.gs_span_ms}`
+    if (key === timeline_axis_key) {
+        return
+    }
+    timeline_axis_key = key
+
+    const axis = document.getElementById('timeline_axis')
+    axis.innerHTML = ''
+    const add_label = (elapsed_ms, text, class_name) => {
+        const label = document.createElement('span')
+        label.className = class_name
+        label.style.left = `${100 * elapsed_ms / scale.total_ms}%`
+        label.textContent = text
+        axis.appendChild(label)
+    }
+
+    const minute = 60 * 1000
+    // regular time counts down
+    for (let ms = scale.regular_ms; ms >= 0; ms -= minute) {
+        if (!(scale.has_gs && ms === 0)) {
+            add_label(scale.regular_ms - ms, format_time_minutes(ms), 'timeline_tick')
+        }
+    }
+    // golden score counts up
+    if (scale.has_gs) {
+        for (let ms = minute; ms <= scale.gs_span_ms; ms += minute) {
+            add_label(scale.regular_ms + ms, format_time_minutes(ms), 'timeline_tick')
+        }
+        add_label(scale.regular_ms, 'GS', 'timeline_gs')
+    }
+}
+
+const timeline_markers = new Map() // event id -> div
+
+function create_timeline_marker(id) {
+    const marker = document.createElement('div')
+    marker.innerHTML = '<span class="timeline_stem"></span><span class="timeline_pill"><b></b><small></small></span>'
+    marker.dataset.eventId = id
+    document.getElementById('timeline_track').appendChild(marker)
+    timeline_markers.set(id, marker)
+    return marker
+}
+
+function update_timeline() {
+    const track = document.getElementById('timeline_track')
+    const scale = get_timeline_scale()
+    update_timeline_axis(scale)
+
+    // current position in the fight
+    const now = document.getElementById('timeline_now')
+    now.style.display = fight_state.fight_started ? 'block' : 'none'
+    const now_ms = Math.max(get_elapsed_ms(get_timeline_time(), scale), 0)
+    now.style.left = `${100 * now_ms / scale.total_ms}%`
+
+    // records
+    const side_height = (track.clientHeight - timeline_axis_height) / 2
+    const ids = new Set()
+    for (let fighter = 0; fighter < 2; fighter++) {
+        const records = fight_state.events
+            .filter((e) => e.fighter === fighter)
+            .map((e) => ({record: e, elapsed_ms: Math.max(get_elapsed_ms(e, scale), 0)}))
+            .sort((a, b) => a.elapsed_ms - b.elapsed_ms)
+
+        // records which are close in time are stacked away from the axis
+        const lane_ends = []
+        for (const item of records) {
+            const x = track.clientWidth * item.elapsed_ms / scale.total_ms
+            let lane = lane_ends.findIndex((end) => end <= x - timeline_marker_width / 2)
+            if (lane === -1) {
+                lane = lane_ends.length
+            }
+            lane_ends[lane] = x + timeline_marker_width / 2 + 1
+            item.lane = lane
+        }
+        let lane_step = 0
+        if (lane_ends.length > 1) {
+            lane_step = Math.min(timeline_marker_height + 1, (side_height - timeline_marker_height) / (lane_ends.length - 1))
+        }
+
+        for (const item of records) {
+            const record = item.record
+            ids.add(record.id)
+            const marker = timeline_markers.get(record.id) || create_timeline_marker(record.id)
+
+            marker.className = `timeline_marker timeline_fighter_${fighter}`
+            marker.style.left = `${100 * item.elapsed_ms / scale.total_ms}%`
+            const offset = Math.max(item.lane * lane_step, 0)
+            const position = `calc(50% + ${timeline_axis_height / 2 + offset}px)`
+            marker.style.bottom = fighter === 0 ? position : ''
+            marker.style.top = fighter === 0 ? '' : position
+            marker.querySelector('.timeline_stem').style.height = `${offset + 4}px`
+            marker.querySelector('b').textContent = timeline_types[record.type].letter
+            marker.querySelector('small').textContent = format_time_minutes(record.ms)
+        }
+    }
+
+    for (const [id, marker] of timeline_markers) {
+        if (!ids.has(id)) {
+            marker.remove()
+            timeline_markers.delete(id)
+        }
+    }
+    if (timeline_editor_event_id !== null && !ids.has(timeline_editor_event_id)) {
+        close_timeline_editor()
+    }
+}
+
+/////////////////////
+// TIMELINE EDITOR //
+/////////////////////
+
+let timeline_editor_event_id = null
+let timeline_editor_close_timeout = null
+
+function open_timeline_editor(marker) {
+    clearTimeout(timeline_editor_close_timeout)
+    const id = Number(marker.dataset.eventId)
+    const record = get_timeline_event(id)
+    if (record === undefined || id === timeline_editor_event_id) {
+        return
+    }
+    timeline_editor_event_id = id
+
+    const side = record.fighter === 0 ? 'White' : 'Blue'
+    const gs = record.gs ? ' (GS)' : ''
+    document.getElementById('timeline_editor_title').textContent = `${side} - ${timeline_types[record.type].name}${gs}`
+    const total_seconds = Math.floor(record.ms / 1000)
+    document.getElementById('timeline_editor_minutes').value = Math.floor(total_seconds / 60)
+    document.getElementById('timeline_editor_seconds').value = total_seconds % 60
+
+    // white records open upwards, blue records open downwards
+    const editor = document.getElementById('timeline_editor')
+    editor.classList.remove('d-none')
+    const rect = marker.querySelector('.timeline_pill').getBoundingClientRect()
+    const left = rect.left + rect.width / 2 - editor.offsetWidth / 2
+    const max_left = document.documentElement.clientWidth - editor.offsetWidth - 4
+    editor.style.left = `${Math.max(4, Math.min(left, max_left))}px`
+    editor.style.top = record.fighter === 0 ? `${rect.top - editor.offsetHeight - 2}px` : `${rect.bottom + 2}px`
+}
+
+function close_timeline_editor() {
+    clearTimeout(timeline_editor_close_timeout)
+    const editor = document.getElementById('timeline_editor')
+    // release the focus, otherwise keyboard shortcuts stay blocked
+    if (editor.contains(document.activeElement)) {
+        document.activeElement.blur()
+    }
+    editor.classList.add('d-none')
+    timeline_editor_event_id = null
+}
+
+/**
+ * Close shortly after the mouse left, unless a value is being typed
+ */
+function schedule_close_timeline_editor() {
+    clearTimeout(timeline_editor_close_timeout)
+    timeline_editor_close_timeout = setTimeout(() => {
+        const editor = document.getElementById('timeline_editor')
+        const typing = editor.contains(document.activeElement) && document.activeElement.tagName === 'INPUT'
+        if (!typing && !editor.matches(':hover')) {
+            close_timeline_editor()
+        }
+    }, 400)
+}
+
+function timeline_editor_time_change() {
+    const record = get_timeline_event(timeline_editor_event_id)
+    if (record === undefined) {
+        return
+    }
+    const minutes = get_number_from_input(document.getElementById('timeline_editor_minutes'))
+    const seconds = get_number_from_input(document.getElementById('timeline_editor_seconds'))
+    let ms = Math.max((minutes * 60 + seconds) * 1000, 0)
+    if (!record.gs) {
+        ms = Math.min(ms, get_timeline_scale().regular_ms)
+    }
+    record.ms = ms
+    update_timeline()
+}
+
+function timeline_editor_delete() {
+    delete_timeline_event(timeline_editor_event_id)
+}
+
+function register_timeline_mouse() {
+    const track = document.getElementById('timeline_track')
+    const editor = document.getElementById('timeline_editor')
+
+    track.addEventListener("mouseover", (event) => {
+        const marker = event.target.closest('.timeline_marker')
+        const typing = editor.contains(document.activeElement)
+        if (marker && !typing) {
+            open_timeline_editor(marker)
+        }
+    })
+    track.addEventListener("mouseout", (event) => {
+        if (event.target.closest('.timeline_marker')) {
+            schedule_close_timeline_editor()
+        }
+    })
+    track.addEventListener("click", (event) => {
+        const marker = event.target.closest('.timeline_marker')
+        if (marker) {
+            open_timeline_editor(marker)
+        }
+    })
+    track.addEventListener("contextmenu", (event) => {
+        const marker = event.target.closest('.timeline_marker')
+        if (marker) {
+            event.preventDefault()
+            delete_timeline_event(Number(marker.dataset.eventId))
+        }
+    })
+
+    editor.addEventListener("mouseenter", () => clearTimeout(timeline_editor_close_timeout))
+    editor.addEventListener("mouseleave", schedule_close_timeline_editor)
+    editor.addEventListener("focusout", schedule_close_timeline_editor)
+    editor.addEventListener("keydown", (event) => {
+        const close_keys = ["Enter", "NumpadEnter", "Escape", "Space"]
+        if (close_keys.includes(event.code)) {
+            event.preventDefault()
+            // do not reset the fight on Enter
+            event.stopPropagation()
+            close_timeline_editor()
+            if (event.code === "Space") { // Hajime/Matte must always work
+                central_clock_time_click()
+            }
+        }
+    })
 }
 
 //////////////////
@@ -926,6 +1362,9 @@ function display_view_only() {
     let div_body = document.querySelector('body')
     div_body.style.overflow = 'hidden'
 
+    // hides what belongs to the control window only, such as the timeline
+    div_body.classList.add('view_only')
+
     let optionals = document.getElementsByClassName('optional')
 
     for(let i = 0; i < optionals.length; i++) {
@@ -958,5 +1397,6 @@ if (is_view) {
         broadcast_fight_state()
     }
     register_keys()
+    register_timeline_mouse()
 }
 master_timer_handler()

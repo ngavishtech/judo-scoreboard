@@ -33,6 +33,144 @@ body {
     height: 100%;
 }
 
+/* shrink scores on short screens, to make room for the timeline */
+body:not(.view_only) .point:not(.penalty) > span {
+    font-size: min(13em, 23vh);
+}
+body:not(.view_only) .penalty img {
+    max-height: 23vh;
+}
+/* the timeline is for the control window only */
+.view_only .scoreboard_timeline_row {
+    display: none;
+}
+
+/* the row containing the timeline, between the fighters */
+.scoreboard_timeline_row {
+    height: clamp(72px, 10vh, 112px);
+}
+#timeline { /* split between white (top) and blue (bottom), the boundary is the time axis */
+    position: relative;
+    height: clamp(72px, 10vh, 112px);
+    background: linear-gradient(#eeeeee 50%, #1515ec 50%);
+    user-select: none;
+}
+#timeline_track { /* time runs from left to right */
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 32px;
+    right: 32px;
+}
+#timeline_axis {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+}
+.timeline_tick, .timeline_gs { /* labels on the axis */
+    position: absolute;
+    transform: translate(-50%, -50%);
+    padding: 0 5px;
+    border-radius: 7px;
+    background-color: #adb5bd;
+    color: #000000;
+    font-size: 11px;
+    line-height: 14px;
+}
+.timeline_gs { /* beginning of golden score */
+    background-color: #212529;
+    color: #ffd700;
+    font-size: 13px;
+    font-weight: bold;
+    z-index: 1;
+}
+.timeline_gs::before, .timeline_gs::after { /* the | line */
+    content: "";
+    position: absolute;
+    left: calc(50% - 1px);
+    height: calc(clamp(72px, 10vh, 112px) / 2 - 7px);
+    border-left: 2px solid #d4a900;
+}
+.timeline_gs::before {
+    bottom: 100%;
+}
+.timeline_gs::after {
+    top: 100%;
+}
+#timeline_now { /* current position in the fight, darker on white and brighter on blue */
+    position: absolute;
+    top: calc(50% - 8px);
+    height: 16px;
+    width: 2px;
+    margin-left: -1px;
+    background: linear-gradient(#0a9a14 50%, #0bff18 50%);
+}
+.timeline_marker { /* a single record, centered on its time */
+    position: absolute;
+    width: 46px;
+    margin-left: -23px;
+}
+.timeline_pill {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 3px;
+    height: 18px;
+    border: 1px solid;
+    border-radius: 9px;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+}
+.timeline_pill > small {
+    font-size: 10px;
+}
+.timeline_pill:hover {
+    z-index: 3;
+    box-shadow: 0 0 6px 2px #ffc107;
+}
+.timeline_stem { /* connects a stacked record to its exact time */
+    position: absolute;
+    left: 50%;
+    z-index: 1;
+    border-left: 1px solid;
+    opacity: 0.6;
+}
+.timeline_fighter_0 > .timeline_stem {
+    top: 100%;
+    color: #495057;
+}
+.timeline_fighter_1 > .timeline_stem {
+    bottom: 100%;
+    color: #ffffff;
+}
+/* all records look the same, the letter tells what happened */
+.timeline_fighter_0 > .timeline_pill {
+    background-color: #eeeeee;
+    border-color: #8a949b;
+    color: #343a40;
+}
+.timeline_fighter_1 > .timeline_pill {
+    background-color: #1515ec;
+    border-color: #9a9aff;
+    color: #e0e0ff;
+}
+#timeline_editor {
+    position: fixed;
+    z-index: 1000;
+    width: 190px;
+    padding: 6px;
+    border: 1px solid #596369;
+    border-radius: 6px;
+    background-color: #212529;
+    color: white;
+    font-size: 13px;
+    text-align: center;
+}
+
 .point_title { /* titles like ippon */
     font-size: 2em;
     font-weight: bold;
